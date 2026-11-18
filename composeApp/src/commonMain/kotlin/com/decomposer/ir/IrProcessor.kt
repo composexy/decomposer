@@ -41,6 +41,7 @@ import com.decomposer.runtime.ir.IrGetField
 import com.decomposer.runtime.ir.IrGetObject
 import com.decomposer.runtime.ir.IrGetValue
 import com.decomposer.runtime.ir.IrInlineClassRepresentation
+import com.decomposer.runtime.ir.IrInlinedFunctionBlock
 import com.decomposer.runtime.ir.IrInstanceInitializerCall
 import com.decomposer.runtime.ir.IrLocalDelegatedProperty
 import com.decomposer.runtime.ir.IrLocalDelegatedPropertyReference
@@ -48,6 +49,9 @@ import com.decomposer.runtime.ir.IrMultiFieldValueClassRepresentation
 import com.decomposer.runtime.ir.IrProperty
 import com.decomposer.runtime.ir.IrPropertyReference
 import com.decomposer.runtime.ir.IrReturn
+import com.decomposer.runtime.ir.IrReturnableBlock
+import com.decomposer.runtime.ir.IrRichFunctionReference
+import com.decomposer.runtime.ir.IrRichPropertyReference
 import com.decomposer.runtime.ir.IrSetField
 import com.decomposer.runtime.ir.IrSetValue
 import com.decomposer.runtime.ir.IrSimpleTypeNullability
@@ -179,7 +183,15 @@ class MemberAccess(
     val extensionReceiver: Expression?,
     val dispatchReceiver: Expression?,
     val typeArgumentIndexes: List<Int>,
-    val valueArguments: List<Expression?>
+    val valueArguments: List<Expression?>,
+    // Context parameters are implicit at Kotlin call sites, so the visualizer leaves them out.
+    val contextArguments: List<Expression?> = emptyList()
+)
+
+private class MemberAccessShape(
+    val hasDispatchReceiver: Boolean,
+    val hasExtensionReceiver: Boolean,
+    val contextParameterCount: Int
 )
 
 class Abbreviation(
@@ -824,6 +836,7 @@ class IrProcessor {
     private val originalLambdasByPath = mutableMapOf<String, MutableList<FunctionExpression>>()
     private var currentFilePath: String? = null
     private var currentComposed: Boolean? = null
+    private var memberAccessShapes: Map<Int, MemberAccessShape> = emptyMap()
 
     fun composedFile(filePath: String): KotlinFile {
         return KotlinFile(
@@ -942,6 +955,8 @@ class IrProcessor {
     }
 
     private fun buildTopLevelTableCommon(classOrFile: ClassOrFile): TopLevelTable {
+        // Shapes are keyed by signature id, which is local to a single ClassOrFile.
+        memberAccessShapes = emptyMap()
         val strings = StringTable(classOrFile.com_decomposer_runtime_ir_string)
         val debugInfos = DebugInfoTable(classOrFile.debug_info)
         val declarations = DeclarationTable(
@@ -1057,19 +1072,48 @@ class IrProcessor {
         return ConstructorCall(
             symbol = parseSymbol(annotation.symbol),
             typeArgumentCount = annotation.constructor_type_arguments_count,
-            memberAccess = parseMemberAccess(annotation.member_access),
+            memberAccess = parseMemberAccess(annotation.member_access, annotation.symbol),
             originNameIndex = annotation.origin_name
         )
     }
 
-    private fun parseMemberAccess(call: MemberAccessCommon): MemberAccess {
+    private fun parseMemberAccess(call: MemberAccessCommon, symbol: Long): MemberAccess {
+        // Keep backward compatibility
+        if (call.dispatch_receiver != null || call.extension_receiver != null ||
+            call.regular_argument.isNotEmpty()
+        ) {
+            return MemberAccess(
+                extensionReceiver = call.extension_receiver?.let { parseExpression(it) },
+                dispatchReceiver = call.dispatch_receiver?.let { parseExpression(it) },
+                typeArgumentIndexes = call.type_argument,
+                valueArguments = call.regular_argument.map {
+                    it.expression?.let(::parseExpression)
+                }
+            )
+        }
+
+       val arguments = call.argument.map { it.expression?.let(::parseExpression) }
+        val shape = memberAccessShapes[BinarySymbolData.decode(symbol).signatureId]
+        var index = 0
+        val dispatchReceiver = if (shape?.hasDispatchReceiver == true) {
+            arguments.getOrNull(index++)
+        } else {
+            null
+        }
+        val extensionReceiver = if (shape?.hasExtensionReceiver == true) {
+            arguments.getOrNull(index++)
+        } else {
+            null
+        }
+        val contextCount = shape?.contextParameterCount ?: 0
+        val contextArguments = arguments.drop(index).take(contextCount)
+        index += contextArguments.size
         return MemberAccess(
-            extensionReceiver = call.extension_receiver?.let { parseExpression(it) },
-            dispatchReceiver = call.dispatch_receiver?.let { parseExpression(it) },
+            extensionReceiver = extensionReceiver,
+            dispatchReceiver = dispatchReceiver,
             typeArgumentIndexes = call.type_argument,
-            valueArguments = call.regular_argument.map {
-                it.expression?.let { expression -> parseExpression(expression) }
-            }
+            valueArguments = arguments.drop(index),
+            contextArguments = contextArguments
         )
     }
 
@@ -1138,6 +1182,10 @@ class IrProcessor {
             op.function_expression != null -> parseFunctionExpression(op.function_expression!!)
             op.error_expression != null -> parseErrorExpression(op.error_expression!!)
             op.error_call_expression != null -> parseErrorCallExpression(op.error_call_expression!!)
+            op.returnable_block != null -> parseReturnableBlock(op.returnable_block!!)
+            op.inlined_function_block != null -> parseInlinedFunctionBlock(op.inlined_function_block!!)
+            op.rich_function_reference != null -> parseRichFunctionReference(op.rich_function_reference!!)
+            op.rich_property_reference != null -> parseRichPropertyReference(op.rich_property_reference!!)
             else -> throw IllegalArgumentException("Unexpected expression operation: $op")
         }
         return Expression(
@@ -1158,6 +1206,41 @@ class IrProcessor {
     private fun parseErrorExpression(expression: IrErrorExpression): ErrorExpression {
         return ErrorExpression(
             descriptionIndex = expression.description
+        )
+    }
+
+    private fun parseReturnableBlock(block: IrReturnableBlock): Block = parseBlock(block.base)
+
+    private fun parseInlinedFunctionBlock(block: IrInlinedFunctionBlock): Block = parseBlock(block.base)
+
+    private fun parseRichFunctionReference(reference: IrRichFunctionReference): FunctionReference {
+        return FunctionReference(
+            symbol = parseSymbol(reference.overridden_function_symbol),
+            originNameIndex = reference.origin_name,
+            memberAccess = MemberAccess(
+                extensionReceiver = null,
+                dispatchReceiver = null,
+                typeArgumentIndexes = emptyList(),
+                valueArguments = reference.bound_values.map(::parseExpression)
+            ),
+            reflectionTargetSymbol = reference.reflection_target_symbol?.let(::parseSymbol)
+        )
+    }
+
+    private fun parseRichPropertyReference(reference: IrRichPropertyReference): PropertyReference {
+        val getterSymbol = reference.getter_function.base.base.symbol
+        return PropertyReference(
+            fieldSymbol = null,
+            getterSymbol = parseSymbol(getterSymbol),
+            setterSymbol = reference.setter_function?.base?.base?.symbol?.let(::parseSymbol),
+            originNameIndex = reference.origin_name,
+            memberAccess = MemberAccess(
+                extensionReceiver = null,
+                dispatchReceiver = null,
+                typeArgumentIndexes = emptyList(),
+                valueArguments = reference.bound_values.map(::parseExpression)
+            ),
+            symbol = parseSymbol(getterSymbol)
         )
     }
 
@@ -1182,7 +1265,7 @@ class IrProcessor {
         return ConstructorCall(
             symbol = parseSymbol(expression.symbol),
             typeArgumentCount = expression.constructor_type_arguments_count,
-            memberAccess = parseMemberAccess(expression.member_access),
+            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
             originNameIndex = expression.origin_name
         )
     }
@@ -1374,7 +1457,7 @@ class IrProcessor {
             getterSymbol = expression.getter?.let { parseSymbol(it) },
             setterSymbol = expression.setter?.let { parseSymbol(it) },
             originNameIndex = expression.origin_name,
-            memberAccess = parseMemberAccess(expression.member_access),
+            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
             symbol = parseSymbol(expression.symbol)
         )
     }
@@ -1410,7 +1493,7 @@ class IrProcessor {
         return FunctionReference(
             symbol = parseSymbol(expression.symbol),
             originNameIndex = expression.origin_name,
-            memberAccess = parseMemberAccess(expression.member_access),
+            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
             reflectionTargetSymbol = expression.reflection_target_symbol?.let { parseSymbol(it) }
         )
     }
@@ -1418,7 +1501,7 @@ class IrProcessor {
     private fun parseEnumConstructorCall(expression: IrEnumConstructorCall): EnumConstructorCall {
         return EnumConstructorCall(
             symbol = parseSymbol(expression.symbol),
-            memberAccess = parseMemberAccess(expression.member_access)
+            memberAccess = parseMemberAccess(expression.member_access, expression.symbol)
         )
     }
 
@@ -1441,7 +1524,7 @@ class IrProcessor {
     ): DelegatingConstructorCall {
         return DelegatingConstructorCall(
             symbol = parseSymbol(expression.symbol),
-            memberAccess = parseMemberAccess(expression.member_access)
+            memberAccess = parseMemberAccess(expression.member_access, expression.symbol)
         )
     }
 
@@ -1485,7 +1568,7 @@ class IrProcessor {
     private fun parseCall(expression: IrCall): Call {
         return Call(
             symbol = parseSymbol(expression.symbol),
-            memberAccess = parseMemberAccess(expression.member_access),
+            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
             superSymbol = expression.super_?.let { parseSymbol(it) },
             originNameIndex = expression.origin_name
         )
@@ -1707,15 +1790,23 @@ class IrProcessor {
     }
 
     private fun parseProperty(irProperty: IrProperty): Property {
+        val base = parseDeclarationBase(
+            irProperty.base,
+            irProperty.base.flags?.let { parsePropertyFlags(it) }
+        )
+        val getter = irProperty.getter?.let { parseFunction(it) }
+        val setter = irProperty.setter?.let { parseFunction(it) }
+        (getter ?: setter)?.let { accessor ->
+            memberAccessShapes[accessor.base.base.symbol.signatureId]?.let { shape ->
+                memberAccessShapes = memberAccessShapes + (base.symbol.signatureId to shape)
+            }
+        }
         return Property(
-            base = parseDeclarationBase(
-                irProperty.base,
-                irProperty.base.flags?.let { parsePropertyFlags(it) }
-            ),
+            base = base,
             nameIndex = irProperty.name,
             backingField = irProperty.backing_field?.let { parseField(it) },
-            getter = irProperty.getter?.let { parseFunction(it) },
-            setter = irProperty.setter?.let { parseFunction(it) }
+            getter = getter,
+            setter = setter
         )
     }
 
@@ -1762,18 +1853,26 @@ class IrProcessor {
 
     private fun parseFunctionBase(irFunctionBase: IrFunctionBase): FunctionBase {
         val nameTypeData = BinaryNameAndType.decode(irFunctionBase.name_type)
+        val declarationBase = parseDeclarationBase(
+            irFunctionBase.base,
+            irFunctionBase.base.flags?.let { parseFunctionFlags(it) }
+        )
+        val contextParameters = irFunctionBase.context_parameter.map { parseValueParameter(it) }
+        val valueParameters = irFunctionBase.regular_parameter.map { parseValueParameter(it) }
+        memberAccessShapes = memberAccessShapes + (declarationBase.symbol.signatureId to MemberAccessShape(
+            hasDispatchReceiver = irFunctionBase.dispatch_receiver != null,
+            hasExtensionReceiver = irFunctionBase.extension_receiver != null,
+            contextParameterCount = contextParameters.size
+        ))
         return FunctionBase(
-            base = parseDeclarationBase(
-                irFunctionBase.base,
-                irFunctionBase.base.flags?.let { parseFunctionFlags(it) }
-            ),
+            base = declarationBase,
             nameIndex = nameTypeData.nameIndex,
             typeIndex = nameTypeData.typeIndex,
             typeParameters = irFunctionBase.type_parameter.map { parseTypeParameter(it) },
             dispatchReceiver = irFunctionBase.dispatch_receiver?.let { parseValueParameter(it) },
             extensionReceiver = irFunctionBase.extension_receiver?.let { parseValueParameter(it) },
-            contextReceiverParametersCount = irFunctionBase.context_parameter.size,
-            valueParameters = irFunctionBase.regular_parameter.map { parseValueParameter(it) },
+            contextReceiverParametersCount = contextParameters.size,
+            valueParameters = valueParameters,
             bodyIndex = irFunctionBase.body
         )
     }

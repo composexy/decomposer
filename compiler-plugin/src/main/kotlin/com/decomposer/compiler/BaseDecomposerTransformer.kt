@@ -37,10 +37,9 @@ abstract class BaseDecomposerTransformer(
             ?: KlibAbiCompatibilityLevel.LATEST_STABLE
         val result = try {
             compilerConfiguration.put(JVMConfigurationKeys.SERIALIZE_IR, JvmSerializeIrMode.ALL)
-            // Keep 2.1 for now; changing it needs more work
             compilerConfiguration.put(
                 KlibConfigurationKeys.KLIB_ABI_COMPATIBILITY_LEVEL,
-                KlibAbiCompatibilityLevel.ABI_LEVEL_2_1
+                KlibAbiCompatibilityLevel.ABI_LEVEL_2_2
             )
             block()
         } finally {

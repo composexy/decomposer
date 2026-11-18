@@ -63,7 +63,6 @@ import com.decomposer.runtime.ir.IrSyntheticBodyKind
 import com.decomposer.runtime.ir.IrThrow
 import com.decomposer.runtime.ir.IrTry
 import com.decomposer.runtime.ir.IrType
-import com.decomposer.runtime.ir.IrTypeAbbreviation
 import com.decomposer.runtime.ir.IrTypeAlias
 import com.decomposer.runtime.ir.IrTypeOp
 import com.decomposer.runtime.ir.IrTypeOperator
@@ -1058,13 +1057,22 @@ class IrProcessor {
     }
 
     private fun parseType(type: IrType): SimpleType {
-        val simpleType = type.simple ?: throw IllegalArgumentException("Unexpected type: $type")
+        val simpleType = type.simple ?: type.error?.let { errorType ->
+            return SimpleType(
+                symbol = parseSymbol(0L),
+                nullability = SimpleType.Nullability.NOT_SPECIFIED,
+                annotations = errorType.annotation_.map(::parseAnnotation),
+                abbreviation = null,
+                arguments = emptyList()
+            )
+        } ?: throw IllegalArgumentException("Unexpected type: $type")
         return SimpleType(
             symbol = parseSymbol(simpleType.classifier),
             nullability = parseNullability(simpleType.nullability),
-            annotations = simpleType.annotation_.map { parseAnnotation(it) },
-            abbreviation = simpleType.abbreviation?.let { parseAbbreviation(it) },
-            arguments = simpleType.argument.map { parseArgument(it) }
+            annotations = simpleType.annotation_.map(::parseAnnotation),
+            // Kotlin 2.3 removed type abbreviations from the IR protobuf.
+            abbreviation = null,
+            arguments = simpleType.argument.map(::parseArgument)
         )
     }
 
@@ -1114,15 +1122,6 @@ class IrProcessor {
             typeArgumentIndexes = call.type_argument,
             valueArguments = arguments.drop(index),
             contextArguments = contextArguments
-        )
-    }
-
-    private fun parseAbbreviation(abbreviation: IrTypeAbbreviation): Abbreviation {
-        return Abbreviation(
-            annotations = abbreviation.annotation_.map { parseAnnotation(it) },
-            typeAlias = parseSymbol(abbreviation.type_alias),
-            hasQuestionMark = abbreviation.has_question_mark,
-            arguments = abbreviation.argument.map { parseArgument(it) }
         )
     }
 
@@ -1274,7 +1273,8 @@ class IrProcessor {
         expression: IrLocalDelegatedPropertyReference
     ): LocalDelegatedPropertyReference {
         return LocalDelegatedPropertyReference(
-            delegateSymbol = parseSymbol(expression.delegate_),
+            // `delegate` became optional in Kotlin 2.3.
+            delegateSymbol = parseSymbol(expression.delegate_ ?: 0L),
             getterSymbol = expression.getter?.let { parseSymbol(it) },
             setterSymbol = expression.setter?.let { parseSymbol(it) },
             symbol = parseSymbol(expression.symbol),

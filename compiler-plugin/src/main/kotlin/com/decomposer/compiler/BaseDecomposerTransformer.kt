@@ -39,7 +39,7 @@ abstract class BaseDecomposerTransformer(
             compilerConfiguration.put(JVMConfigurationKeys.SERIALIZE_IR, JvmSerializeIrMode.ALL)
             compilerConfiguration.put(
                 KlibConfigurationKeys.KLIB_ABI_COMPATIBILITY_LEVEL,
-                KlibAbiCompatibilityLevel.ABI_LEVEL_2_2
+                KlibAbiCompatibilityLevel.ABI_LEVEL_2_3
             )
             block()
         } finally {

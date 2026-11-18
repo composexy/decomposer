@@ -42,11 +42,11 @@ class IrSerializeTransformer(
 
             if (fileIr != null) {
                 declaration.annotations += irComposeIrCall().apply {
-                    putValueArgument(0, irConst(declaration.fileEntry.name))
-                    putValueArgument(1, irConst(declaration.packageFqName.asString()))
-                    putValueArgument(2, irConst(true))
-                    putValueArgument(3, fileIrDump)
-                    putValueArgument(4, irStringArray(BitEncoding.encodeBytes(fileIr)))
+                    arguments[0] = irConst(declaration.fileEntry.name)
+                    arguments[1] = irConst(declaration.packageFqName.asString())
+                    arguments[2] = irConst(true)
+                    arguments[3] = fileIrDump
+                    arguments[4] = irStringArray(BitEncoding.encodeBytes(fileIr))
                 }
                 dumpAnnotated = true
             }
@@ -55,11 +55,11 @@ class IrSerializeTransformer(
                 val topLevelClassIr = irSerializer.serializeTopLevelIrClass(irClass) ?: continue
                 val irDump = if (dumpAnnotated) irStringArray(emptyArray()) else fileIrDump
                 irClass.annotations += irComposeIrCall().apply {
-                    putValueArgument(0, irConst(declaration.fileEntry.name))
-                    putValueArgument(1, irConst(declaration.packageFqName.asString()))
-                    putValueArgument(2, irConst(false))
-                    putValueArgument(3, irDump)
-                    putValueArgument(4, irStringArray(BitEncoding.encodeBytes(topLevelClassIr)))
+                    arguments[0] = irConst(declaration.fileEntry.name)
+                    arguments[1] = irConst(declaration.packageFqName.asString())
+                    arguments[2] = irConst(false)
+                    arguments[3] = irDump
+                    arguments[4] = irStringArray(BitEncoding.encodeBytes(topLevelClassIr))
                 }
                 dumpAnnotated = true
             }
@@ -76,7 +76,9 @@ class IrSerializeTransformer(
             symbol = composeIrClass.constructors.first(),
             typeArgumentsCount = 0,
             constructorTypeArgumentsCount = 0
-        )
+        ).apply {
+            initializeTargetShapeFromSymbol()
+        }
 
     private fun <R> withoutDecomposerAnnotations(
         declaration: IrFile,

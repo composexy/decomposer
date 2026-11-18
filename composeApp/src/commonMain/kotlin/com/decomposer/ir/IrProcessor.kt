@@ -28,7 +28,6 @@ import com.decomposer.runtime.ir.IrDynamicOperatorExpression.IrDynamicOperator
 import com.decomposer.runtime.ir.IrEnumConstructorCall
 import com.decomposer.runtime.ir.IrEnumEntry
 import com.decomposer.runtime.ir.IrErrorCallExpression
-import com.decomposer.runtime.ir.IrErrorDeclaration
 import com.decomposer.runtime.ir.IrErrorExpression
 import com.decomposer.runtime.ir.IrExpression
 import com.decomposer.runtime.ir.IrField
@@ -998,7 +997,7 @@ class IrProcessor {
         return LocalSignature(
             localFqNameIndexes = localSig.local_fq_name,
             localHash = localSig.local_hash,
-            debugInfoIndex = localSig.debug_info
+            debugInfoIndex = null
         )
     }
 
@@ -1019,7 +1018,7 @@ class IrProcessor {
         return FileLocalSignature(
             containerIdIndex = privateSig.container,
             localIdIndex = privateSig.local_id,
-            debugInfoIndex = privateSig.debug_info
+            debugInfoIndex = null
         )
     }
 
@@ -1068,7 +1067,7 @@ class IrProcessor {
             extensionReceiver = call.extension_receiver?.let { parseExpression(it) },
             dispatchReceiver = call.dispatch_receiver?.let { parseExpression(it) },
             typeArgumentIndexes = call.type_argument,
-            valueArguments = call.value_argument.map {
+            valueArguments = call.regular_argument.map {
                 it.expression?.let { expression -> parseExpression(expression) }
             }
         )
@@ -1592,9 +1591,6 @@ class IrProcessor {
                 parseLocalDelegatedProperty(statement.ir_local_delegated_property!!)
             }
             statement.ir_type_alias != null -> parseTypeAlias(statement.ir_type_alias!!)
-            statement.ir_error_declaration != null -> {
-                parseErrorDeclaration(statement.ir_error_declaration!!)
-            }
             else -> throw IllegalArgumentException("Unexpected declaration type: $statement")
         }
     }
@@ -1657,12 +1653,6 @@ class IrProcessor {
             isVar = flags.isVar,
             isConst = flags.isConst,
             isLateinit = flags.isLateinit
-        )
-    }
-
-    private fun parseErrorDeclaration(irErrorDeclaration: IrErrorDeclaration): ErrorDeclaration {
-        return ErrorDeclaration(
-            coordinate = parseCoordinates(irErrorDeclaration.coordinates)
         )
     }
 
@@ -1782,8 +1772,8 @@ class IrProcessor {
             typeParameters = irFunctionBase.type_parameter.map { parseTypeParameter(it) },
             dispatchReceiver = irFunctionBase.dispatch_receiver?.let { parseValueParameter(it) },
             extensionReceiver = irFunctionBase.extension_receiver?.let { parseValueParameter(it) },
-            contextReceiverParametersCount = irFunctionBase.context_receiver_parameters_count,
-            valueParameters = irFunctionBase.value_parameter.map { parseValueParameter(it) },
+            contextReceiverParametersCount = irFunctionBase.context_parameter.size,
+            valueParameters = irFunctionBase.regular_parameter.map { parseValueParameter(it) },
             bodyIndex = irFunctionBase.body
         )
     }

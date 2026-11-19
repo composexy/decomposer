@@ -14,6 +14,13 @@ message XStatementOrExpression {
   }
 }
 
+message MemberAccessShape {
+  required int32 signature_id = 1;
+  required bool has_dispatch_receiver = 2;
+  required bool has_extension_receiver = 3;
+  required int32 context_parameter_count = 4;
+}
+
 message ClassOrFile {
   repeated IrDeclaration declaration = 1;
   repeated IrType type = 2;
@@ -23,4 +30,5 @@ message ClassOrFile {
   repeated string debug_info = 6;
   required string file_facade_fq_name = 7;
   repeated FileEntry file_entry = 8;
+  repeated MemberAccessShape member_access_shape = 9;
 }

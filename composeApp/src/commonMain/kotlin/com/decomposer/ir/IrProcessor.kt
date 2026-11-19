@@ -949,7 +949,16 @@ class IrProcessor {
 
     private fun buildTopLevelTableCommon(classOrFile: ClassOrFile): TopLevelTable {
         // Shapes are keyed by signature id, which is local to a single ClassOrFile.
-        memberAccessShapes = emptyMap()
+        // Start with the side table emitted by the serializer so calls to external
+        // declarations (whose declarations are not in this payload) can still split
+        // their flat argument list into receiver/context/value arguments.
+        memberAccessShapes = classOrFile.member_access_shape.associate { shape ->
+            shape.signature_id to MemberAccessShape(
+                hasDispatchReceiver = shape.has_dispatch_receiver,
+                hasExtensionReceiver = shape.has_extension_receiver,
+                contextParameterCount = shape.context_parameter_count
+            )
+        }
         val strings = StringTable(classOrFile.com_decomposer_runtime_ir_string)
         val debugInfos = DebugInfoTable(classOrFile.debug_info)
         val declarations = DeclarationTable(

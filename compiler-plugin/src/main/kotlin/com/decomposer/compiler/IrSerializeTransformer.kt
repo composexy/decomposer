@@ -1,14 +1,13 @@
 package com.decomposer.compiler
 
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
-import org.jetbrains.kotlin.backend.jvm.JvmIrSerializerImpl
 import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrFile
-import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
-import org.jetbrains.kotlin.ir.expressions.impl.IrConstructorCallImpl
+import org.jetbrains.kotlin.ir.expressions.IrAnnotation
+import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.util.constructors
@@ -23,7 +22,7 @@ class IrSerializeTransformer(
     context: IrPluginContext
 ) : BaseDecomposerTransformer(messageCollector, context) {
 
-    private val irSerializer = JvmIrSerializerImpl(configuration)
+    private val irSerializer = JvmIrSerializer(configuration)
     private val postComposeIrClass = getTopLevelClass(CLASS_ID_POST_COMPOSE_IR)
     private val preComposeIrClass = getTopLevelClass(CLASS_ID_PRE_COMPOSE_IR)
     private val composeIrClass = if (composed) {
@@ -33,7 +32,7 @@ class IrSerializeTransformer(
     }
 
     override fun visitFileNew(declaration: IrFile): IrFile {
-        return withSerializeIrOption(configuration) {
+        return withIrSerializationConfiguration(configuration) {
             val fileIr = irSerializer.serializeIrFile(declaration)
             val fileIrDump = withoutDecomposerAnnotations(declaration) {
                 irStringArray(BitEncoding.encodeBytes(dump().encodeToByteArray()))
@@ -52,7 +51,7 @@ class IrSerializeTransformer(
             }
 
             for (irClass in declaration.declarations.filterIsInstance<IrClass>()) {
-                val topLevelClassIr = irSerializer.serializeTopLevelIrClass(irClass) ?: continue
+                val topLevelClassIr = irSerializer.serializeTopLevelIrClass(irClass)
                 val irDump = if (dumpAnnotated) irStringArray(emptyArray()) else fileIrDump
                 irClass.annotations += irComposeIrCall().apply {
                     arguments[0] = irConst(declaration.fileEntry.name)
@@ -68,17 +67,15 @@ class IrSerializeTransformer(
         }
     }
 
-    private fun irComposeIrCall(): IrConstructorCall =
-        IrConstructorCallImpl(
+    private fun irComposeIrCall(): IrAnnotation =
+        IrAnnotationImpl(
             startOffset = UNDEFINED_OFFSET,
             endOffset = UNDEFINED_OFFSET,
             type = composeIrClass.defaultType,
             symbol = composeIrClass.constructors.first(),
             typeArgumentsCount = 0,
             constructorTypeArgumentsCount = 0
-        ).apply {
-            initializeTargetShapeFromSymbol()
-        }
+        )
 
     private fun <R> withoutDecomposerAnnotations(
         declaration: IrFile,
@@ -87,7 +84,7 @@ class IrSerializeTransformer(
         val removeOnFile = declaration.annotations.filter {
             it.type == postComposeIrClass.defaultType || it.type == preComposeIrClass.defaultType
         }
-        val removeOnClasses = mutableMapOf<IrClass, List<IrConstructorCall>>()
+        val removeOnClasses = mutableMapOf<IrClass, List<IrAnnotation>>()
         return try {
             declaration.annotations -= removeOnFile
             declaration.declarations.filterIsInstance<IrClass>().forEach { irClass ->

@@ -5,8 +5,6 @@ import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.config.CompilerConfiguration
-import org.jetbrains.kotlin.config.JVMConfigurationKeys
-import org.jetbrains.kotlin.config.JvmSerializeIrMode
 import org.jetbrains.kotlin.config.KlibAbiCompatibilityLevel
 import org.jetbrains.kotlin.config.KlibConfigurationKeys
 import org.jetbrains.kotlin.ir.UNDEFINED_OFFSET
@@ -27,24 +25,23 @@ abstract class BaseDecomposerTransformer(
         messageCollector.report(CompilerMessageSeverity.LOGGING, message)
     }
 
-    protected fun <R> withSerializeIrOption(
+    protected fun <R> withIrSerializationConfiguration(
         compilerConfiguration: CompilerConfiguration,
         block: () -> R
     ): R {
-        val previousSerializeIr = compilerConfiguration[JVMConfigurationKeys.SERIALIZE_IR]
-            ?: JvmSerializeIrMode.NONE
         val previousAbiLevel = compilerConfiguration[KlibConfigurationKeys.KLIB_ABI_COMPATIBILITY_LEVEL]
             ?: KlibAbiCompatibilityLevel.LATEST_STABLE
         val result = try {
-            compilerConfiguration.put(JVMConfigurationKeys.SERIALIZE_IR, JvmSerializeIrMode.ALL)
             compilerConfiguration.put(
                 KlibConfigurationKeys.KLIB_ABI_COMPATIBILITY_LEVEL,
-                KlibAbiCompatibilityLevel.ABI_LEVEL_2_3
+                KlibAbiCompatibilityLevel.ABI_LEVEL_2_4
             )
             block()
         } finally {
-            compilerConfiguration.put(JVMConfigurationKeys.SERIALIZE_IR, previousSerializeIr)
-            compilerConfiguration.put(KlibConfigurationKeys.KLIB_ABI_COMPATIBILITY_LEVEL, previousAbiLevel)
+            compilerConfiguration.put(
+                KlibConfigurationKeys.KLIB_ABI_COMPATIBILITY_LEVEL,
+                previousAbiLevel
+            )
         }
         return result
     }

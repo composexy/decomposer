@@ -4,6 +4,7 @@ import com.decomposer.runtime.connection.model.VirtualFileIr
 import com.decomposer.runtime.ir.ClassOrFile
 import com.decomposer.runtime.ir.FieldAccessCommon
 import com.decomposer.runtime.ir.IdSignature
+import com.decomposer.runtime.ir.IrAnnotation
 import com.decomposer.runtime.ir.IrAnonymousInit
 import com.decomposer.runtime.ir.IrBlock
 import com.decomposer.runtime.ir.IrBlockBody
@@ -45,7 +46,7 @@ import com.decomposer.runtime.ir.IrInlinedFunctionBlock
 import com.decomposer.runtime.ir.IrInstanceInitializerCall
 import com.decomposer.runtime.ir.IrLocalDelegatedProperty
 import com.decomposer.runtime.ir.IrLocalDelegatedPropertyReference
-import com.decomposer.runtime.ir.IrMultiFieldValueClassRepresentation
+import com.decomposer.runtime.ir.IrOperationPre_2_4_0
 import com.decomposer.runtime.ir.IrProperty
 import com.decomposer.runtime.ir.IrPropertyReference
 import com.decomposer.runtime.ir.IrReturn
@@ -73,13 +74,12 @@ import com.decomposer.runtime.ir.IrVarargElement
 import com.decomposer.runtime.ir.IrVariable
 import com.decomposer.runtime.ir.IrWhen
 import com.decomposer.runtime.ir.IrWhile
-import com.decomposer.runtime.ir.MemberAccessCommon
+import com.decomposer.runtime.ir.MemberAccessCommonPre_2_4_0
 import com.decomposer.runtime.ir.XStatementOrExpression
 import com.squareup.moshi.Moshi
 import com.squareup.wire.WireJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.kotlin.backend.common.serialization.encodings.BinaryCoordinates
 import org.jetbrains.kotlin.backend.common.serialization.encodings.BinaryNameAndType
 import org.jetbrains.kotlin.backend.common.serialization.encodings.BinarySymbolData
 import org.jetbrains.kotlin.backend.common.serialization.encodings.BinaryTypeProjection
@@ -604,18 +604,12 @@ class Class(
     val typeParameters: List<TypeParameter>,
     val declarations: List<Declaration>,
     val superTypeIndexes: List<Int>,
-    val inlineClassRepresentation: InlineClassRepresentation?,
-    val multiFieldValueClassRepresentation: MultiFieldValueClassRepresentation?
+    val inlineClassRepresentation: InlineClassRepresentation?
 ) : Declaration
 
 class InlineClassRepresentation(
     val underlyingPropertyNameIndex: Int,
     val underlyingPropertyTypeIndex: Int
-)
-
-class MultiFieldValueClassRepresentation(
-    val underlyingPropertyNameIndexes: List<Int>,
-    val underlyingPropertyTypeIndexes: List<Int>
 )
 
 class Constructor(
@@ -1050,7 +1044,7 @@ class IrProcessor {
         return CommonSignature(
             packageFqNameIndexes = publicSig.package_fq_name,
             declarationFqNameIndexes = publicSig.declaration_fq_name,
-            memberUniqueIdIndex = publicSig.member_uniq_id,
+            memberUniqueIdIndex = publicSig.member_uniq_id ?: publicSig.member_uniq_id_pre_2_4_0,
             flags = publicSig.flags,
             debugInfoIndex = publicSig.debug_info
         )
@@ -1076,31 +1070,47 @@ class IrProcessor {
         )
     }
 
-    private fun parseAnnotation(annotation: IrConstructorCall): ConstructorCall {
+    private fun parseAnnotation(annotation: IrAnnotation): ConstructorCall {
         return ConstructorCall(
             symbol = parseSymbol(annotation.symbol),
             typeArgumentCount = annotation.constructor_type_arguments_count,
-            memberAccess = parseMemberAccess(annotation.member_access, annotation.symbol),
+            memberAccess = parseMemberAccess(
+                annotation.member_access_pre_2_4_0,
+                annotation.symbol,
+                annotation.argument,
+                annotation.type_argument
+            ),
             originNameIndex = annotation.origin_name
         )
     }
 
-    private fun parseMemberAccess(call: MemberAccessCommon, symbol: Long): MemberAccess {
-        // Keep backward compatibility
-        if (call.dispatch_receiver != null || call.extension_receiver != null ||
-            call.regular_argument.isNotEmpty()
-        ) {
-            return MemberAccess(
-                extensionReceiver = call.extension_receiver?.let { parseExpression(it) },
-                dispatchReceiver = call.dispatch_receiver?.let { parseExpression(it) },
-                typeArgumentIndexes = call.type_argument,
-                valueArguments = call.regular_argument.map {
-                    it.expression?.let(::parseExpression)
-                }
-            )
+    private fun parseMemberAccess(
+        call: MemberAccessCommonPre_2_4_0?,
+        symbol: Long,
+        flatArguments: List<IrExpression> = emptyList(),
+        flatTypeArguments: List<Int> = emptyList()
+    ): MemberAccess {
+        if (call != null) {
+            // Keep backward compatibility with pre-2.2 and pre-2.4 layouts.
+            if (call.dispatch_receiver != null || call.extension_receiver != null ||
+                call.regular_argument.isNotEmpty()
+            ) {
+                return MemberAccess(
+                    extensionReceiver = call.extension_receiver?.let { parseExpression(it) },
+                    dispatchReceiver = call.dispatch_receiver?.let { parseExpression(it) },
+                    typeArgumentIndexes = call.type_argument,
+                    valueArguments = call.regular_argument.map {
+                        it.expression?.let(::parseExpression)
+                    }
+                )
+            }
         }
-
-       val arguments = call.argument.map { it.expression?.let(::parseExpression) }
+        val arguments = if (call != null) {
+            call.argument_pre_2_4_0.map { it.expression?.let(::parseExpression) }
+        } else {
+            flatArguments.map(::parseExpression)
+        }
+        val typeArgumentIndexes = call?.type_argument ?: flatTypeArguments
         val shape = memberAccessShapes[BinarySymbolData.decode(symbol).signatureId]
         var index = 0
         val dispatchReceiver = if (shape?.hasDispatchReceiver == true) {
@@ -1119,7 +1129,7 @@ class IrProcessor {
         return MemberAccess(
             extensionReceiver = extensionReceiver,
             dispatchReceiver = dispatchReceiver,
-            typeArgumentIndexes = call.type_argument,
+            typeArgumentIndexes = typeArgumentIndexes,
             valueArguments = arguments.drop(index),
             contextArguments = contextArguments
         )
@@ -1138,60 +1148,111 @@ class IrProcessor {
     }
 
     private fun parseExpression(expression: IrExpression): Expression {
-        val op = expression.operation
-        val operation: Operation = when {
-            op.block != null -> parseBlock(op.block!!)
-            op.break_ != null -> parseBreak(op.break_!!)
-            op.call != null -> parseCall(op.call!!)
-            op.class_reference != null -> parseClassReference(op.class_reference!!)
-            op.composite != null -> parseComposite(op.composite!!)
-            op.const_ != null -> parseConst(op.const_!!)
-            op.continue_ != null -> parseContinue(op.continue_!!)
-            op.delegating_constructor_call != null -> {
-                parseDelegatingConstructorCall(op.delegating_constructor_call!!)
-            }
-            op.do_while != null -> parseDoWhile(op.do_while!!)
-            op.enum_constructor_call != null -> parseEnumConstructorCall(op.enum_constructor_call!!)
-            op.function_reference != null -> parseFunctionReference(op.function_reference!!)
-            op.get_class != null -> parseGetClass(op.get_class!!)
-            op.get_enum_value != null -> parseGetEnumValue(op.get_enum_value!!)
-            op.get_field != null -> parseGetField(op.get_field!!)
-            op.get_object != null -> parseGetObject(op.get_object!!)
-            op.get_value != null -> parseGetValue(op.get_value!!)
-            op.instance_initializer_call != null -> {
-                parseInstanceInitializerCall(op.instance_initializer_call!!)
-            }
-            op.property_reference != null -> parsePropertyReference(op.property_reference!!)
-            op.return_ != null -> parseReturn(op.return_!!)
-            op.set_field != null -> parseSetField(op.set_field!!)
-            op.set_value != null -> parseSetValue(op.set_value!!)
-            op.string_concat != null -> parseStringConcat(op.string_concat!!)
-            op.throw_ != null -> parseThrow(op.throw_!!)
-            op.try_ != null -> parseTry(op.try_!!)
-            op.type_op != null -> parseTypeOp(op.type_op!!)
-            op.vararg_ != null -> parseVararg(op.vararg_!!)
-            op.when_ != null -> parseWhen(op.when_!!)
-            op.while_ != null -> parseWhile(op.while_!!)
-            op.dynamic_member != null -> parseDynamicMemberExpression(op.dynamic_member!!)
-            op.dynamic_operator != null -> parseDynamicOperatorExpression(op.dynamic_operator!!)
-            op.local_delegated_property_reference != null -> {
-                parseLocalDelegatedPropertyReference(op.local_delegated_property_reference!!)
-            }
-            op.constructor_call != null -> parseConstructorCall(op.constructor_call!!)
-            op.function_expression != null -> parseFunctionExpression(op.function_expression!!)
-            op.error_expression != null -> parseErrorExpression(op.error_expression!!)
-            op.error_call_expression != null -> parseErrorCallExpression(op.error_call_expression!!)
-            op.returnable_block != null -> parseReturnableBlock(op.returnable_block!!)
-            op.inlined_function_block != null -> parseInlinedFunctionBlock(op.inlined_function_block!!)
-            op.rich_function_reference != null -> parseRichFunctionReference(op.rich_function_reference!!)
-            op.rich_property_reference != null -> parseRichPropertyReference(op.rich_property_reference!!)
-            else -> throw IllegalArgumentException("Unexpected expression operation: $op")
-        }
+        val operation = expression.operation_pre_2_4_0?.let(::parseLegacyOperation)
+            ?: parseModernOperation(expression)
         return Expression(
-            typeIndex = expression.type,
-            coordinate = parseCoordinates(expression.coordinates),
+            typeIndex = expression.type ?: -1,
+            coordinate = parseCoordinates(expression.global_coordinates, expression.local_coordinates),
             operation = operation
         )
+    }
+
+    private fun parseLegacyOperation(op: IrOperationPre_2_4_0): Operation = when {
+        op.block != null -> parseBlock(op.block!!)
+        op.break_ != null -> parseBreak(op.break_!!)
+        op.call != null -> parseCall(op.call!!)
+        op.class_reference != null -> parseClassReference(op.class_reference!!)
+        op.composite != null -> parseComposite(op.composite!!)
+        op.const_ != null -> parseConst(op.const_!!)
+        op.continue_ != null -> parseContinue(op.continue_!!)
+        op.delegating_constructor_call != null -> parseDelegatingConstructorCall(op.delegating_constructor_call!!)
+        op.do_while != null -> parseDoWhile(op.do_while!!)
+        op.enum_constructor_call != null -> parseEnumConstructorCall(op.enum_constructor_call!!)
+        op.function_reference != null -> parseFunctionReference(op.function_reference!!)
+        op.get_class != null -> parseGetClass(op.get_class!!)
+        op.get_enum_value != null -> parseGetEnumValue(op.get_enum_value!!)
+        op.get_field != null -> parseGetField(op.get_field!!)
+        op.get_object != null -> parseGetObject(op.get_object!!)
+        op.get_value != null -> parseGetValue(op.get_value!!)
+        op.instance_initializer_call != null -> parseInstanceInitializerCall(op.instance_initializer_call!!)
+        op.property_reference != null -> parsePropertyReference(op.property_reference!!)
+        op.return_ != null -> parseReturn(op.return_!!)
+        op.set_field != null -> parseSetField(op.set_field!!)
+        op.set_value != null -> parseSetValue(op.set_value!!)
+        op.string_concat != null -> parseStringConcat(op.string_concat!!)
+        op.throw_ != null -> parseThrow(op.throw_!!)
+        op.try_ != null -> parseTry(op.try_!!)
+        op.type_op != null -> parseTypeOp(op.type_op!!)
+        op.vararg_ != null -> parseVararg(op.vararg_!!)
+        op.when_ != null -> parseWhen(op.when_!!)
+        op.while_ != null -> parseWhile(op.while_!!)
+        op.dynamic_member != null -> parseDynamicMemberExpression(op.dynamic_member!!)
+        op.dynamic_operator != null -> parseDynamicOperatorExpression(op.dynamic_operator!!)
+        op.local_delegated_property_reference != null -> {
+            parseLocalDelegatedPropertyReference(op.local_delegated_property_reference!!)
+        }
+        op.constructor_call != null -> parseConstructorCall(op.constructor_call!!)
+        op.function_expression != null -> parseFunctionExpression(op.function_expression!!)
+        op.error_expression != null -> parseErrorExpression(op.error_expression!!)
+        op.error_call_expression != null -> parseErrorCallExpression(op.error_call_expression!!)
+        op.returnable_block != null -> parseReturnableBlock(op.returnable_block!!)
+        op.inlined_function_block != null -> parseInlinedFunctionBlock(op.inlined_function_block!!)
+        op.rich_function_reference != null -> parseRichFunctionReference(op.rich_function_reference!!)
+        op.rich_property_reference != null -> parseRichPropertyReference(op.rich_property_reference!!)
+        else -> throw IllegalArgumentException("Unexpected expression operation: $op")
+    }
+
+    private fun parseModernOperation(expression: IrExpression): Operation = when {
+        expression.op_block != null -> parseBlock(expression.op_block!!)
+        expression.op_break != null -> parseBreak(expression.op_break!!)
+        expression.op_call != null -> parseCall(expression.op_call!!)
+        expression.op_class_reference != null -> parseClassReference(expression.op_class_reference!!)
+        expression.op_composite != null -> parseComposite(expression.op_composite!!)
+        expression.op_const != null -> parseConst(expression.op_const!!)
+        expression.op_continue != null -> parseContinue(expression.op_continue!!)
+        expression.op_delegating_constructor_call != null -> {
+            parseDelegatingConstructorCall(expression.op_delegating_constructor_call!!)
+        }
+        expression.op_do_while != null -> parseDoWhile(expression.op_do_while!!)
+        expression.op_enum_constructor_call != null -> parseEnumConstructorCall(expression.op_enum_constructor_call!!)
+        expression.op_function_reference != null -> parseFunctionReference(expression.op_function_reference!!)
+        expression.op_get_class != null -> parseGetClass(expression.op_get_class!!)
+        expression.op_get_enum_value != null -> parseGetEnumValue(expression.op_get_enum_value!!)
+        expression.op_get_field != null -> parseGetField(expression.op_get_field!!)
+        expression.op_get_object != null -> parseGetObject(expression.op_get_object!!)
+        expression.op_get_value != null -> parseGetValue(expression.op_get_value!!)
+        expression.op_instance_initializer_call != null -> {
+            parseInstanceInitializerCall(expression.op_instance_initializer_call!!)
+        }
+        expression.op_property_reference != null -> parsePropertyReference(expression.op_property_reference!!)
+        expression.op_return != null -> parseReturn(expression.op_return!!)
+        expression.op_set_field != null -> parseSetField(expression.op_set_field!!)
+        expression.op_set_value != null -> parseSetValue(expression.op_set_value!!)
+        expression.op_string_concat != null -> parseStringConcat(expression.op_string_concat!!)
+        expression.op_throw != null -> parseThrow(expression.op_throw!!)
+        expression.op_try != null -> parseTry(expression.op_try!!)
+        expression.op_type_op != null -> parseTypeOp(expression.op_type_op!!)
+        expression.op_vararg != null -> parseVararg(expression.op_vararg!!)
+        expression.op_when != null -> parseWhen(expression.op_when!!)
+        expression.op_while != null -> parseWhile(expression.op_while!!)
+        expression.op_dynamic_member != null -> parseDynamicMemberExpression(expression.op_dynamic_member!!)
+        expression.op_dynamic_operator != null -> parseDynamicOperatorExpression(expression.op_dynamic_operator!!)
+        expression.op_local_delegated_property_reference != null -> {
+            parseLocalDelegatedPropertyReference(expression.op_local_delegated_property_reference!!)
+        }
+        expression.op_constructor_call != null -> parseConstructorCall(expression.op_constructor_call!!)
+        expression.op_function_expression != null -> parseFunctionExpression(expression.op_function_expression!!)
+        expression.op_error_expression != null -> parseErrorExpression(expression.op_error_expression!!)
+        expression.op_error_call_expression != null -> parseErrorCallExpression(expression.op_error_call_expression!!)
+        expression.op_returnable_block != null -> parseReturnableBlock(expression.op_returnable_block!!)
+        expression.op_inlined_function_block != null -> parseInlinedFunctionBlock(expression.op_inlined_function_block!!)
+        expression.op_rich_function_reference != null -> {
+            parseRichFunctionReference(expression.op_rich_function_reference!!)
+        }
+        expression.op_rich_property_reference != null -> {
+            parseRichPropertyReference(expression.op_rich_property_reference!!)
+        }
+        else -> ErrorExpression(descriptionIndex = -1)
     }
 
     private fun parseErrorCallExpression(expression: IrErrorCallExpression): ErrorCallExpression {
@@ -1264,7 +1325,12 @@ class IrProcessor {
         return ConstructorCall(
             symbol = parseSymbol(expression.symbol),
             typeArgumentCount = expression.constructor_type_arguments_count,
-            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
+            memberAccess = parseMemberAccess(
+                expression.member_access_pre_2_4_0,
+                expression.symbol,
+                expression.argument,
+                expression.type_argument
+            ),
             originNameIndex = expression.origin_name
         )
     }
@@ -1362,7 +1428,7 @@ class IrProcessor {
     private fun parseSpreadElement(spreadElement: IrSpreadElement): SpreadElement {
         return SpreadElement(
             expression = parseExpression(spreadElement.expression),
-            coordinate = parseCoordinates(spreadElement.coordinates)
+            coordinate = parseCoordinates(spreadElement.global_coordinates, spreadElement.local_coordinates)
         )
     }
 
@@ -1457,7 +1523,12 @@ class IrProcessor {
             getterSymbol = expression.getter?.let { parseSymbol(it) },
             setterSymbol = expression.setter?.let { parseSymbol(it) },
             originNameIndex = expression.origin_name,
-            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
+            memberAccess = parseMemberAccess(
+                expression.member_access_pre_2_4_0,
+                expression.symbol,
+                expression.argument,
+                expression.type_argument
+            ),
             symbol = parseSymbol(expression.symbol)
         )
     }
@@ -1493,7 +1564,12 @@ class IrProcessor {
         return FunctionReference(
             symbol = parseSymbol(expression.symbol),
             originNameIndex = expression.origin_name,
-            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
+            memberAccess = parseMemberAccess(
+                expression.member_access_pre_2_4_0,
+                expression.symbol,
+                expression.argument,
+                expression.type_argument
+            ),
             reflectionTargetSymbol = expression.reflection_target_symbol?.let { parseSymbol(it) }
         )
     }
@@ -1501,7 +1577,12 @@ class IrProcessor {
     private fun parseEnumConstructorCall(expression: IrEnumConstructorCall): EnumConstructorCall {
         return EnumConstructorCall(
             symbol = parseSymbol(expression.symbol),
-            memberAccess = parseMemberAccess(expression.member_access, expression.symbol)
+            memberAccess = parseMemberAccess(
+                expression.member_access_pre_2_4_0,
+                expression.symbol,
+                expression.argument,
+                expression.type_argument
+            )
         )
     }
 
@@ -1524,7 +1605,12 @@ class IrProcessor {
     ): DelegatingConstructorCall {
         return DelegatingConstructorCall(
             symbol = parseSymbol(expression.symbol),
-            memberAccess = parseMemberAccess(expression.member_access, expression.symbol)
+            memberAccess = parseMemberAccess(
+                expression.member_access_pre_2_4_0,
+                expression.symbol,
+                expression.argument,
+                expression.type_argument
+            )
         )
     }
 
@@ -1568,7 +1654,12 @@ class IrProcessor {
     private fun parseCall(expression: IrCall): Call {
         return Call(
             symbol = parseSymbol(expression.symbol),
-            memberAccess = parseMemberAccess(expression.member_access, expression.symbol),
+            memberAccess = parseMemberAccess(
+                expression.member_access_pre_2_4_0,
+                expression.symbol,
+                expression.argument,
+                expression.type_argument
+            ),
             superSymbol = expression.super_?.let { parseSymbol(it) },
             originNameIndex = expression.origin_name
         )
@@ -1590,7 +1681,7 @@ class IrProcessor {
 
     private fun parseStatement(statement: IrStatement): Statement {
         return Statement(
-            coordinate = parseCoordinates(statement.coordinates),
+            coordinate = parseCoordinates(statement.global_coordinates, statement.local_coordinates),
             statement = when {
                 statement.declaration != null -> parseDeclaration(statement.declaration!!)
                 statement.expression != null -> parseExpression(statement.expression!!)
@@ -1637,9 +1728,9 @@ class IrProcessor {
         return DeclarationBase(
             symbol = parseSymbol(base.symbol),
             originNameIndex = base.origin_name,
-            coordinate = parseCoordinates(base.coordinates),
+            coordinate = parseCoordinates(base.global_coordinates, base.local_coordinates),
             flags = flags,
-            annotations = base.annotation_.map { parseConstructorCall(it) }
+            annotations = base.annotation_.map(::parseAnnotation)
         )
     }
 
@@ -1945,9 +2036,6 @@ class IrProcessor {
             superTypeIndexes = irClass.super_type,
             inlineClassRepresentation = irClass.inline_class_representation?.let {
                 parseInlineClassRepresentation(it)
-            },
-            multiFieldValueClassRepresentation = irClass.multi_field_value_class_representation?.let {
-                parseMultiFieldValueClassRepresentation(it)
             }
         )
     }
@@ -1980,15 +2068,6 @@ class IrProcessor {
         }
     }
 
-    private fun parseMultiFieldValueClassRepresentation(
-        multiFieldValueClassRepresentation: IrMultiFieldValueClassRepresentation
-    ): MultiFieldValueClassRepresentation {
-        return MultiFieldValueClassRepresentation(
-            underlyingPropertyNameIndexes = multiFieldValueClassRepresentation.underlying_property_name,
-            underlyingPropertyTypeIndexes = multiFieldValueClassRepresentation.underlying_property_type
-        )
-    }
-
     private fun parseInlineClassRepresentation(
         inlineClassRepresentation: IrInlineClassRepresentation
     ): InlineClassRepresentation {
@@ -2005,13 +2084,29 @@ class IrProcessor {
         )
     }
 
-    private fun parseCoordinates(coordinates: Long): Coordinate {
-        val coordinatesData = BinaryCoordinates.decode(coordinates)
+    private fun parseCoordinates(globalCoordinates: Long?, localCoordinates: Long?): Coordinate {
+        val code = localCoordinates ?: globalCoordinates ?: return Coordinate(0, 0)
+        val start = decodeBinaryCoordinateInt(code).let {
+            if (localCoordinates != null) decodeZigZag(it) else it
+        }
+        val length = decodeBinaryCoordinateInt(code ushr 1)
         return Coordinate(
-            startOffset = coordinatesData.startOffset,
-            endOffset = coordinatesData.endOffset
+            startOffset = start,
+            endOffset = start + length
         )
     }
+
+    private fun decodeBinaryCoordinateInt(code: Long): Int {
+        var x = code and 0x5555555555555555L
+        x = x xor (x shr 1) and 0x3333333333333333L
+        x = x xor (x shr 2) and 0x0f0f0f0f0f0f0f0fL
+        x = x xor (x shr 4) and 0x00ff00ff00ff00ffL
+        x = x xor (x shr 8) and 0x0000ffff0000ffffL
+        x = x xor (x shr 16) and 0x00000000FFFFFFFFL
+        return x.toInt()
+    }
+
+    private fun decodeZigZag(value: Int): Int = (value ushr 1) xor -(value and 1)
 
     private fun parseNullability(nullablity: IrSimpleTypeNullability?): SimpleType.Nullability {
         return when (nullablity) {

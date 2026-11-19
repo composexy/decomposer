@@ -104,7 +104,7 @@ object AppSetting {
 }
 
 object Versions {
-    const val DECOMPOSER_VERSION = "0.1.0"
-    const val TARGET_COMPOSE_RUNTIME_VERSION = "1.9.4"
-    const val TARGET_KOTLIN_VERSION = "2.3.21"
+    const val DECOMPOSER_VERSION = "0.2.0"
+    const val TARGET_COMPOSE_RUNTIME_VERSION = "1.12.1"
+    const val TARGET_KOTLIN_VERSION = "2.4.21"
 }

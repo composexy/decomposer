@@ -8,18 +8,27 @@ option optimize_for = SPEED;
 /* Stored in JVM .class annotations */
 
 message XStatementOrExpression {
-    oneof kind {
-        IrStatement statement = 1;
-        IrExpression expression = 2;
-    }
+  oneof kind {
+    IrStatement statement = 1;
+    IrExpression expression = 2;
+  }
+}
+
+message MemberAccessShape {
+  required int32 signature_id = 1;
+  required bool has_dispatch_receiver = 2;
+  required bool has_extension_receiver = 3;
+  required int32 context_parameter_count = 4;
 }
 
 message ClassOrFile {
-    repeated IrDeclaration declaration = 1;
-    repeated IrType type = 2;
-    repeated IdSignature signature = 3;
-    repeated string string = 4;
-    repeated XStatementOrExpression body = 5;
-    repeated string debug_info = 6;
-    required string file_facade_fq_name = 7;
+  repeated IrDeclaration declaration = 1;
+  repeated IrType type = 2;
+  repeated IdSignature signature = 3;
+  repeated string string = 4;
+  repeated XStatementOrExpression body = 5;
+  repeated string debug_info = 6;
+  required string file_facade_fq_name = 7;
+  repeated FileEntry file_entry = 8;
+  repeated MemberAccessShape member_access_shape = 9;
 }
